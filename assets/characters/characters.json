@@ -108,6 +108,18 @@
           "width": 165
         }
       ]
+    },
+    {
+      "id": "chester",
+      "name": "Chester",
+      "skins": [
+        {
+          "id": "default",
+          "name": "Default",
+          "head": "chester/head.webp",
+          "width": 165
+        }
+      ]
     }
   ]
 }
