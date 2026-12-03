@@ -1,0 +1,40 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Welcome to PeopleTB</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:28px;background:#12151c;color:#e8ecf4;font:14px "Segoe UI",system-ui,sans-serif;user-select:none;
+  display:flex;flex-direction:column;height:100vh}
+h1{font-size:18px;margin:0 0 12px}
+p{margin:0;line-height:1.5;color:#c7cde0;flex:1}
+.dots{display:flex;gap:6px;margin:18px 0}
+.dot{width:7px;height:7px;border-radius:50%;background:#2a3142}
+.dot.on{background:#3b82f6}
+button{padding:10px 20px;border-radius:8px;border:1px solid #2a3142;background:#1c2130;color:#e8ecf4;
+  font:inherit;cursor:pointer;align-self:flex-end}
+button:hover{background:#252c40}
+</style></head><body>
+<h1 id="title"></h1>
+<p id="body"></p>
+<div class="dots" id="dots"></div>
+<button id="next"></button>
+<script>
+const $=id=>document.getElementById(id);
+const steps=[
+  { title: 'Welcome to PeopleTB!', body: 'A little friend clings onto the top of your taskbar. Let’s take a quick look around.' },
+  { title: 'Right-click your character', body: 'Right-click them (or the tray icon) for the menu: add or remove characters under Characters, open Settings, show or hide them, or quit.' },
+  { title: 'The Settings window', body: 'Each character gets its own tab there — change their look, size, hand size, and position along the taskbar. General options like Show on taskbar and Start with Windows are below the tabs.' },
+  { title: 'You’re all set!', body: 'That’s everything — enjoy your new desktop friend.' }
+];
+let i=0;
+function render(){
+  $('title').textContent=steps[i].title;
+  $('body').textContent=steps[i].body;
+  $('next').textContent = i===steps.length-1 ? 'Done' : 'Next';
+  $('dots').innerHTML='';
+  steps.forEach((_,k)=>{const d=document.createElement('div');d.className='dot'+(k===i?' on':'');$('dots').appendChild(d)});
+}
+$('next').onclick=()=>{
+  if(i===steps.length-1){ jack.onboardingDone(); return; }
+  i++; render();
+};
+render();
+</script></body></html>

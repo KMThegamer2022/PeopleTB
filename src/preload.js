@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld('jack', {
   onBusy: (cb) => ipcRenderer.on('busy', (_e, v) => cb(v)),
   quit: () => ipcRenderer.send('quit'),
   ignoreMouse: (v) => ipcRenderer.send('pet-ignore', v),
-  petMenu: () => ipcRenderer.send('pet-menu')
+  petMenu: () => ipcRenderer.send('pet-menu'),
+  onboardingDone: () => ipcRenderer.send('onboarding-done')
 });

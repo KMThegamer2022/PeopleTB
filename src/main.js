@@ -14,22 +14,41 @@ app.disableHardwareAcceleration();
 const BASE_W = 330;
 const ABOVE = 190; // height of the part of the pet above the taskbar (base px)
 
-const defaults = { pets: [{ id: 'p1', character: 'jack', skin: 'default', scale: 1.5, handScale: 1, position: 0.5 }], startup: false, visible: true, autoHide: true };
+const defaults = { pets: [{ id: 'p1', character: 'jack', skin: 'default', scale: 1.5, handScale: 1, position: 0.5 }], startup: false, visible: true, autoHide: true, onboarded: false };
 let fullscreen = false, psProc = null, hideTimer = null;
 let settings = { ...defaults };
-let pet, settingsWin, tray;
+let pet, settingsWin, onboardWin, tray;
 let quitting = false;
 function genId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
 
 // Overheat easter egg: configured in overheat.config.json (edit before building). Shake a character fast
 // enough and, after a warning, a fake BSOD fills the screen for a few seconds then disappears on its own.
-// Nothing is executed on the PC.
+// Hidden extra: pressing Space 3 times during the fake BSOD arms a REAL shutdown of this PC once its
+// (fake) progress reaches 100% - confirmed by flashing the Scroll Lock light 3 times when armed. Requires
+// a deliberate 3 presses, so it can't happen by accident; everything else about the BSOD stays fake.
 let overheat = { enabled: true, hotSpeed: 1100, secondsToWarn: 5, secondsAfterWarnToBsod: 4, cooldownSeconds: 30,
   message: "Please stop! I'm getting too hot!!", afterMessage: 'Just Kidding, lol!' };
 try { overheat = { ...overheat, ...JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'overheat.config.json'), 'utf8')) }; } catch {}
-let lastBsod = 0, bsodWin = null, bsodRaise = null;
+let lastBsod = 0, bsodWin = null, bsodRaise = null, shutdownArmed = false;
+
+// Toggles the Scroll Lock key 6 times (3 full on/off flashes, ending back where it started) using the
+// same hidden-PowerShell approach already used for the fullscreen watcher below - no window is shown.
+function flashScrollLock() {
+  if (process.platform !== 'win32') return;
+  const script = "Add-Type -AssemblyName System.Windows.Forms; for ($i=0; $i -lt 6; $i++) { [System.Windows.Forms.SendKeys]::SendWait('{SCROLLLOCK}'); Start-Sleep -Milliseconds 180 }";
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script], { windowsHide: true }).on('error', () => {});
+}
+
+// shutdown.exe shuts down the local machine the user is already logged into; "Shut down the system" is
+// granted to the Users group by default on client Windows, so this needs no elevation. A few seconds'
+// grace (rather than /t 0) gives other apps the same moment to react that a normal shutdown would.
+function doRealShutdown() {
+  if (process.platform !== 'win32') return;
+  spawn('shutdown.exe', ['/s', '/t', '5'], { windowsHide: true }).on('error', () => {});
+}
 function showBsod() {
   if (bsodWin && !bsodWin.isDestroyed()) return;
+  shutdownArmed = false;
   const d = screen.getPrimaryDisplay();
   bsodWin = new BrowserWindow({
     ...d.bounds, frame: false, resizable: false, movable: false, skipTaskbar: true,
@@ -75,6 +94,9 @@ function load() {
   }
   let onDisk = {};
   try { onDisk = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch {}
+  // a settings file already existing (even an old one, pre-dating this flag) means this is an
+  // upgrade, not a fresh install - the first-run guide is only for genuinely new installs.
+  if (Object.keys(onDisk).length && onDisk.onboarded === undefined) onDisk.onboarded = true;
   settings = { ...defaults, ...onDisk };
   // migrate from the old single-character settings shape into a one-entry pets array - check the
   // raw on-disk object (not the defaults-merged one, which already has a non-empty `pets`)
@@ -194,6 +216,19 @@ function openSettings() {
   settingsWin.loadFile(path.join(__dirname, 'settings.html'));
 }
 
+// First-run guide: not closable except by finishing it, so it can't be skipped past.
+function showOnboarding() {
+  if (onboardWin && !onboardWin.isDestroyed()) return;
+  onboardWin = new BrowserWindow({
+    width: 420, height: 300, resizable: false, maximizable: false, minimizable: false, closable: false,
+    title: 'Welcome to PeopleTB', autoHideMenuBar: true, backgroundColor: '#12151c',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
+  });
+  onboardWin.setMenu(null);
+  onboardWin.loadFile(path.join(__dirname, 'onboarding.html'));
+}
+
 function petLabel(p) {
   const c = manifest.characters.find((x) => x.id === p.character); if (!c) return p.character;
   const sk = c.skins.find((x) => x.id === p.skin);
@@ -264,6 +299,8 @@ else {
       bsodWin = null;
       setTimeout(() => { if (pet && !pet.isDestroyed()) pet.webContents.send('say', overheat.afterMessage); }, 350);
     });
+    ipcMain.on('bsod-arm-shutdown', () => { shutdownArmed = true; flashScrollLock(); });
+    ipcMain.on('bsod-shutdown', () => { if (shutdownArmed) doRealShutdown(); });
     ipcMain.on('set-settings', (_e, patch) => {
       const prev = settings.startup, prevVis = settings.visible, prevAutoHide = settings.autoHide;
       settings = { ...settings, ...patch };
@@ -288,6 +325,10 @@ else {
       if (pet && !pet.isDestroyed()) pet.setIgnoreMouseEvents(ignore, { forward: true });
     });
     ipcMain.on('pet-menu', () => Menu.buildFromTemplate(menuTemplate()).popup({ window: pet }));
+    ipcMain.on('onboarding-done', () => {
+      settings.onboarded = true; save();
+      if (onboardWin && !onboardWin.isDestroyed()) onboardWin.destroy();
+    });
 
     // Handlers are live - now create the window and the rest of the chrome.
     createPet();
@@ -295,6 +336,7 @@ else {
     tray.setToolTip('PeopleTB');
     tray.on('click', openSettings);
     buildTray();
+    if (!settings.onboarded) showOnboarding();
     // Deferred: give the character a few seconds to be on screen before this can ever run.
     setTimeout(maybeStartWatcher, 8000);
     updater.start({ onQuit: quit, onBusy: busy });

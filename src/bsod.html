@@ -32,10 +32,19 @@
     const durationMs = (1 + 29 * Math.pow(Math.random(), 0.4)) * 1000;
     const el = document.getElementById('pct');
     const start = performance.now();
+
+    // Hidden: pressing Space 3 times arms a real shutdown once this (fake) bar hits 100%.
+    let spacePresses = 0, armed = false;
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'Space' || armed) return;
+      spacePresses++;
+      if (spacePresses >= 3) { armed = true; window.bsod.armShutdown(); }
+    });
+
     function tick() {
       const p = Math.min(100, ((performance.now() - start) / durationMs) * 100);
       el.textContent = Math.floor(p) + '% complete';
-      if (p >= 100) { setTimeout(() => window.bsod.done(), 400); return; }
+      if (p >= 100) { setTimeout(() => (armed ? window.bsod.shutdown() : window.bsod.done()), 400); return; }
       requestAnimationFrame(tick);
     }
     requestAnimationFrame(tick);
