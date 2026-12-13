@@ -26,7 +26,7 @@ jobs:
           --config.productName=Explorer
           --config.appId=com.taskbarjack.explorer
           --config.win.executableName=explorer-test
-          --config.win.artifactName=Explorer-Version-Setup.${ext}
+          --config.win.artifactName=Explorer-Version-Setup.exe
           --config.nsis.shortcutName=Explorer
       - uses: actions/upload-artifact@v4
         with:
