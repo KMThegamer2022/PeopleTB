@@ -208,7 +208,7 @@ function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
   settingsWin = new BrowserWindow({
     width: 380, height: 520, resizable: false, maximizable: false, minimizable: false,
-    title: 'PeopleTB Settings', autoHideMenuBar: true, backgroundColor: '#12151c',
+    title: `${app.getName()} Settings`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
   });
@@ -221,7 +221,7 @@ function showOnboarding() {
   if (onboardWin && !onboardWin.isDestroyed()) return;
   onboardWin = new BrowserWindow({
     width: 420, height: 300, resizable: false, maximizable: false, minimizable: false, closable: false,
-    title: 'Welcome to PeopleTB', autoHideMenuBar: true, backgroundColor: '#12151c',
+    title: `Welcome to ${app.getName()}`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
   });
@@ -333,7 +333,7 @@ else {
     // Handlers are live - now create the window and the rest of the chrome.
     createPet();
     tray = new Tray(nativeImage.createFromPath(path.join(__dirname, '..', 'assets', 'tray.png')));
-    tray.setToolTip('PeopleTB');
+    tray.setToolTip(app.getName());
     tray.on('click', openSettings);
     buildTray();
     if (!settings.onboarded) showOnboarding();

@@ -1,0 +1,45 @@
+name: Build Explorer Version (one-off special release)
+
+# Manual-only: never runs on a normal push/tag, so it can never get swept up in a
+# regular PeopleTB release. Builds a differently-named, differently-titled one-off
+# installer and publishes it under its own "explorer-version" tag, marked as a
+# prerelease so PeopleTB's own updater (which only looks at the latest non-prerelease
+# release) never offers it to normal users.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: >
+          npx electron-builder --win nsis --x64 --publish never
+          --config.productName=Explorer
+          --config.appId=com.taskbarjack.explorer
+          --config.win.executableName=explorer-test
+          --config.win.artifactName=Explorer-Version-Setup.${ext}
+          --config.nsis.shortcutName=Explorer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Explorer-Version-Installer
+          path: dist/*.exe
+      - name: Publish as a one-off prerelease (not the main update channel)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: explorer-version
+          name: Explorer Version (one-off test build)
+          prerelease: true
+          body: |
+            A one-off special build, hidden behind the "electron" keyword easter egg on the
+            PeopleTB website. Window titles and the installed executable are named "Explorer"
+            for testing - not a real PeopleTB release, and never offered by the normal updater.
+          files: dist/*.exe
