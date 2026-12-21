@@ -23,6 +23,7 @@ label.chk{display:flex;gap:10px;align-items:center;cursor:pointer;padding:6px 0}
 input[type=checkbox]{width:18px;height:18px;accent-color:#3b82f6}
 select{width:100%;padding:8px;border-radius:8px;border:1px solid #2a3142;background:#1c2130;color:#e8ecf4;font:inherit}
 
+p.hint{margin:0 0 10px;color:#8b93a7;font-size:12px}
 hr{border:none;border-top:1px solid #232838;margin:4px 0 16px}
 
 .btns{display:flex;gap:10px;padding:0 20px 18px}
@@ -40,6 +41,11 @@ button.wide:hover{background:#252c40}button.wide.danger{background:#5b1f27;borde
   <label class="chk"><input id="vis" type="checkbox"> Show on taskbar</label>
   <label class="chk"><input id="auto" type="checkbox"> Tuck away when an app goes fullscreen</label>
   <label class="chk"><input id="startup" type="checkbox"> Start with Windows</label>
+</div>
+<div class="panel" style="padding-top:0">
+  <div class="section-title">Feedback</div>
+  <p class="hint">Found a bug or have an idea? This opens a GitHub issue with your app version already filled in.</p>
+  <div class="btns" style="padding:0"><button class="wide" id="bug">🐞 Report a bug</button><button class="wide" id="idea">💡 Suggest an idea</button></div>
 </div>
 <div class="btns"><button class="wide" id="close">Close</button><button class="wide danger" id="quit">Quit</button></div>
 
@@ -135,5 +141,6 @@ jack.getSettings().then(show);jack.onSettings(show);
 $('startup').onchange=e=>jack.setSettings({startup:e.target.checked});
 $('auto').onchange=e=>jack.setSettings({autoHide:e.target.checked});
 $('vis').onchange=e=>jack.setSettings({visible:e.target.checked});
+$('bug').onclick=()=>jack.feedback('bug');$('idea').onclick=()=>jack.feedback('idea');
 $('close').onclick=()=>window.close();$('quit').onclick=()=>jack.quit();
 </script></body></html>

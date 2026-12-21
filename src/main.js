@@ -3,6 +3,7 @@ const { app, BrowserWindow, Tray, Menu, screen, ipcMain, nativeImage } = require
 const path = require('path');
 const fs = require('fs');
 const updater = require('./updater');
+const { sendFeedback } = require('./feedback');
 
 // On an older/weaker GPU (common on Windows 7 boxes), Chromium's GPU process can crash and retry in a
 // loop before falling back to software rendering, which can leave a transparent window blank for minutes
@@ -207,7 +208,7 @@ function setVisible(v) {
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
   settingsWin = new BrowserWindow({
-    width: 380, height: 520, resizable: false, maximizable: false, minimizable: false,
+    width: 380, height: 640, resizable: false, maximizable: false, minimizable: false,
     title: `${app.getName()} Settings`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
@@ -259,10 +260,15 @@ function menuTemplate() {
     { label: 'Hide in fullscreen apps', type: 'checkbox', checked: settings.autoHide,
       click: (i) => { settings.autoHide = i.checked; save(); if (i.checked) maybeStartWatcher(); else stopWatcher(); broadcast(); } },
     { label: 'Check for updates…', click: () => updater.check({ manual: true, onQuit: quit, onBusy: busy }) },
+    { label: 'Send feedback', submenu: [
+      { label: 'Report a bug…', click: () => feedback('bug') },
+      { label: 'Suggest an idea…', click: () => feedback('idea') }
+    ] },
     { type: 'separator' },
     { label: 'Quit', click: quit }
   ];
 }
+function feedback(kind) { sendFeedback(kind, settings.pets.map(petLabel).join(', ')); }
 function buildTray() {
   tray.setContextMenu(Menu.buildFromTemplate(menuTemplate()));
 }
@@ -321,6 +327,7 @@ else {
     });
     ipcMain.on('quit', quit);
     ipcMain.on('open-settings', openSettings);
+    ipcMain.on('feedback', (_e, kind) => feedback(kind === 'idea' ? 'idea' : 'bug'));
     ipcMain.on('pet-ignore', (_e, ignore) => {
       if (pet && !pet.isDestroyed()) pet.setIgnoreMouseEvents(ignore, { forward: true });
     });
