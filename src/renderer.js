@@ -4,9 +4,11 @@
 const BASE_W = 330, ABOVE = 190;
 const cv = document.getElementById('c');
 const ctx = cv.getContext('2d');
-const tintCv = document.createElement('canvas'); // shared scratch canvas for the red-hot tint (draws are sequential)
-const tctx = tintCv.getContext('2d');
-const load = (src) => new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.src = src; });
+// decode() decodes the image off the main thread, so the first frame that draws it doesn't stall.
+const load = (src) => new Promise((r) => {
+  const i = new Image(); i.src = src;
+  i.decode().then(() => r(i), () => { if (i.complete) r(i); else i.onload = () => r(i); });
+});
 const ease = (x) => x * x * (3 - 2 * x);
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 
@@ -26,18 +28,23 @@ window.jack.onSay((text) => {
 function jobStart() { if (loadingJobs++ === 0) loadingSince = performance.now(); }
 function jobEnd() { loadingJobs = Math.max(0, loadingJobs - 1); }
 
+// Only touch canvas sizes when they actually change: assigning width/height reallocates and
+// clears the canvas, and main re-sends 'scale' every few seconds while repositioning the window.
 function resize() {
   dpr = window.devicePixelRatio || 1;
   W = cv.clientWidth; H = cv.clientHeight;
-  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
+  if (cv.width !== cw) cv.width = cw;
+  if (cv.height !== ch) cv.height = ch;
   maxScale = pets.length ? Math.max(...pets.map((p) => p.scale)) : 1;
   for (const p of pets) {
     p.pw = Math.round(BASE_W * p.scale);
-    p.petCv.width = Math.round(p.pw * dpr); p.petCv.height = cv.height;
+    ensureSprites(p);
   }
 }
 window.addEventListener('resize', resize);
-window.jack.onScale(() => setTimeout(resize, 50));
+let lastScaleMsg = null;
+window.jack.onScale((s) => { if (s !== lastScaleMsg) { lastScaleMsg = s; setTimeout(resize, 50); } });
 
 // ---------- overheat easter egg ----------
 let cfg = { enabled: true, hotSpeed: 1100, secondsToWarn: 5, secondsAfterWarnToBsod: 4, cooldownSeconds: 30, message: "Please stop! I'm getting too hot!!" };
@@ -89,15 +96,24 @@ function updateHeat(p, dt, now) {
   }
 }
 
+// One soft puff, rendered once and stamped with globalAlpha, instead of building a new radial
+// gradient for every particle on every frame (up to 500 of them while shaking).
+const PUFF = 64;
+const puff = document.createElement('canvas');
+puff.width = puff.height = PUFF;
+(() => {
+  const g = puff.getContext('2d').createRadialGradient(PUFF / 2, PUFF / 2, 0, PUFF / 2, PUFF / 2, PUFF / 2);
+  g.addColorStop(0, 'rgba(120,120,120,1)');
+  g.addColorStop(1, 'rgba(120,120,120,0)');
+  const c = puff.getContext('2d'); c.fillStyle = g; c.fillRect(0, 0, PUFF, PUFF);
+})();
 function drawSmoke() {
+  if (!particles.length) return;
   for (const p of particles) {
-    const a = Math.pow(1 - p.age / p.life, 1.3) * 0.5;
-    const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
-    g.addColorStop(0, `rgba(120,120,120,${a})`);
-    g.addColorStop(1, 'rgba(120,120,120,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = Math.pow(1 - p.age / p.life, 1.3) * 0.5;
+    ctx.drawImage(puff, p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
   }
+  ctx.globalAlpha = 1;
 }
 
 function drawBubble(p, now) {
@@ -142,7 +158,57 @@ function drawSpinner(now) {
 
 // ---------- character ----------
 const HAND_K = 0.34, HAND_OFF = 121;
-function drawHand(p, img, cx, dropPx, groundY) {
+
+// ---------- pre-scaled sprites ----------
+// The source art is ~1000px wide but is drawn at roughly 170-400 device px. Downscaling that much
+// with smoothing on every frame was most of the per-frame cost, so each pet keeps copies of its head
+// and hands resized (off the main thread, by createImageBitmap) to the exact device-pixel size they
+// are drawn at. Rebuilt only when the character, size or display scaling changes.
+function spriteSize(img, baseW, k) {
+  const w = Math.max(1, Math.round(baseW * k));
+  return { w, h: Math.max(1, Math.round(w * img.height / img.width)) };
+}
+function makeSprite(img, baseW, k) {
+  const { w, h } = spriteSize(img, baseW, k);
+  if (typeof createImageBitmap !== 'function') return Promise.resolve(img);
+  return createImageBitmap(img, { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' }).catch(() => img);
+}
+function ensureSprites(p) {
+  if (!p.head || !handL || !handR) return;
+  const k = p.scale * dpr;
+  const key = [p.head.src, p.headW, k, p.handScale].join('|');
+  if (p.spriteKey === key) return;
+  p.spriteKey = key;
+  Promise.all([
+    makeSprite(p.head, p.headW, k),
+    makeSprite(handL, handL.width * HAND_K * p.handScale, k),
+    makeSprite(handR, handR.width * HAND_K * p.handScale, k)
+  ]).then(([head, l, r]) => {
+    if (p.spriteKey !== key) return;                 // superseded by a newer size while resizing
+    p.sprites = { head, l, r, headImg: p.head, tint: new Map() };
+  });
+}
+// Red-hot hands: one tinted copy per (quantized) heat level, made on demand from the sprite, instead
+// of re-tinting through a resized scratch canvas twice per frame.
+const TINT_STEPS = 24;
+function tintedHand(p, which, tint) {
+  const src = p.sprites[which];
+  const lvl = Math.round(tint * TINT_STEPS), key = which + lvl;
+  let c = p.sprites.tint.get(key);
+  if (!c) {
+    const t = lvl / TINT_STEPS;
+    c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+    const x = c.getContext('2d');
+    x.drawImage(src, 0, 0);
+    x.globalCompositeOperation = 'source-atop';
+    x.fillStyle = `rgba(255,${Math.round(40 - t * 20)},10,${(0.8 * t).toFixed(3)})`;
+    x.fillRect(0, 0, c.width, c.height);
+    p.sprites.tint.set(key, c);
+  }
+  return c;
+}
+
+function drawHand(c, p, img, which, cx, dropPx, groundY) {
   const w = img.width * HAND_K * p.handScale, h = img.height * HAND_K * p.handScale;
   // Peek above the taskbar edge is a fixed amount (from the hand's BASE size, not handScale),
   // so the fingertip stays pinned at the edge at any hand size instead of floating higher as
@@ -150,25 +216,29 @@ function drawHand(p, img, cx, dropPx, groundY) {
   const peek = img.height * HAND_K * 0.25;
   const y = groundY - peek + dropPx;
   const tint = clamp01(p.heat);
-  if (tint < 0.02) { p.pctx.drawImage(img, cx - w / 2, y, w, h); return; }
-  // red-hot tint: draw the hand, then paint red over only its opaque pixels
-  tintCv.width = img.width; tintCv.height = img.height;
-  tctx.clearRect(0, 0, tintCv.width, tintCv.height);
-  tctx.drawImage(img, 0, 0);
-  tctx.globalCompositeOperation = 'source-atop';
-  tctx.fillStyle = `rgba(255,${Math.round(40 - tint * 20)},10,${(0.8 * tint).toFixed(3)})`;
-  tctx.fillRect(0, 0, tintCv.width, tintCv.height);
-  tctx.globalCompositeOperation = 'source-over';
-  p.pctx.drawImage(tintCv, cx - w / 2, y, w, h);
+  let src = p.sprites ? p.sprites[which] : img;
+  if (tint >= 0.02) {
+    if (p.sprites) src = tintedHand(p, which, tint);
+    else {                                           // sprites still being built: tint the full-size art once
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0); x.globalCompositeOperation = 'source-atop';
+      x.fillStyle = `rgba(255,${Math.round(40 - tint * 20)},10,${(0.8 * tint).toFixed(3)})`;
+      x.fillRect(0, 0, c.width, c.height); src = c;
+    }
+  }
+  c.drawImage(src, cx - w / 2, y, w, h);
 }
 
-function drawPet(p, t, dt) {
+// Draws one pet straight onto context `c`, with the pet's top-left corner at device pixel (ox, oy).
+// (Pets used to be drawn into their own full-height offscreen canvases and then copied onto the
+// window's canvas every frame; that copy was ~90% of the frame time, so they're drawn directly now.)
+function drawPet(c, p, t, ox, oy) {
   const handDrop = ease(clamp01(hidden / 0.45));          // hands drop away first
   const headDrop = ease(clamp01((hidden - 0.3) / 0.7));   // then the character slides down behind the taskbar
-  p.pctx.setTransform(1, 0, 0, 1, 0, 0);
-  p.pctx.clearRect(0, 0, p.petCv.width, p.petCv.height);
   const k = p.scale * dpr;
-  p.pctx.setTransform(k, 0, 0, k, 0, 0);
+  c.save();
+  c.setTransform(k, 0, 0, k, ox, oy);
+  c.beginPath(); c.rect(0, 0, BASE_W, H / p.scale + 1); c.clip();   // keep each pet inside its own slot
   // the window is sized for the biggest pet on screen; a smaller pet's own "above the taskbar"
   // area is scaled up to match so its taskbar edge still lands on the real taskbar's top edge.
   const groundY = ABOVE * maxScale / p.scale;
@@ -184,33 +254,47 @@ function drawPet(p, t, dt) {
   const bob = Math.sin(t / 700) * 1.5 - hop;
 
   // behind the taskbar: body clipped at its top edge
-  p.pctx.save();
-  p.pctx.beginPath(); p.pctx.rect(0, 0, BASE_W, groundY); p.pctx.clip();
-  p.pctx.translate(cx, groundY + 8 + headDrop * (headH + 24));
-  p.pctx.rotate(sway);
-  p.pctx.drawImage(p.head, -p.headW / 2, -headH + bob, p.headW, headH);
-  p.pctx.restore();
+  c.save();
+  c.beginPath(); c.rect(0, 0, BASE_W, groundY); c.clip();
+  c.translate(cx, groundY + 8 + headDrop * (headH + 24));
+  c.rotate(sway);
+  c.drawImage(p.sprites && p.sprites.headImg === p.head ? p.sprites.head : p.head, -p.headW / 2, -headH + bob, p.headW, headH);
+  c.restore();
 
   // hands IN FRONT of the taskbar, hooked over its top edge, fingers reaching up over the top
   const dropPx = handDrop * 70;
-  drawHand(p, handL, cx - HAND_OFF, dropPx, groundY);
-  drawHand(p, handR, cx + HAND_OFF, dropPx, groundY);
+  drawHand(c, p, handL, 'l', cx - HAND_OFF, dropPx, groundY);
+  drawHand(c, p, handR, 'r', cx + HAND_OFF, dropPx, groundY);
+  c.restore();
 }
 
 function draw(t) {
   const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t;
   hidden += Math.sign(hiddenTarget - hidden) * Math.min(Math.abs(hiddenTarget - hidden), dt / 0.9);
   for (const p of pets) updateHeat(p, dt, t);
-  for (const p of pets) { if (p.head) drawPet(p, t, dt); }      // head art loads async; skip until it's ready
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawSmoke();
-  for (const p of pets) ctx.drawImage(p.petCv, 0, 0, p.petCv.width, p.petCv.height, p.petLeft, 0, p.petCv.width / dpr, p.petCv.height / dpr);
+  for (const p of pets) { if (p.head) drawPet(ctx, p, t, p.petLeft * dpr, 0); }   // head art loads async; skip until it's ready
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   for (const p of pets) drawBubble(p, t);
   drawSpinner(t);
 }
+// When nothing is moving fast (only the slow idle sway/bob), draw at ~30 fps instead of every display
+// frame: it looks the same and halves the CPU of a window that sits on screen all day. Dragging,
+// shaking, smoke, hops, speech bubbles and the hide/show slide all still run at the full frame rate.
+let lastDrawT = 0;
+function busyAnimating(t) {
+  if (draggingPet || particles.length || hidden !== hiddenTarget || loadingJobs > 0 || busy) return true;
+  for (const p of pets) {
+    if (p.heat > 0 || p.bounceT >= 0 || t <= p.announceUntil || t <= p.bubbleUntil) return true;
+  }
+  return false;
+}
 function loop(t) {
+  if (ready && !busyAnimating(t) && t - lastDrawT < 30) { requestAnimationFrame(loop); return; }
+  lastDrawT = t;
   if (ready) draw(t);
   else {                                   // still starting up: just the spinner
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
@@ -220,12 +304,17 @@ function loop(t) {
 }
 
 // ---------- mouse: click-through except over a character's own pixels ----------
+// Hit test: redraw just the one pixel under the cursor into a 1x1 canvas and read its alpha.
+const hitCv = document.createElement('canvas'); hitCv.width = hitCv.height = 1;
+const hctx = hitCv.getContext('2d', { willReadFrequently: true });
 function petAt(x, y) {
+  const X = Math.floor(x * dpr), Y = Math.floor(y * dpr);
   for (let i = pets.length - 1; i >= 0; i--) {                 // topmost (last drawn) first
     const p = pets[i];
-    const px = Math.floor((x - p.petLeft) * dpr), py = Math.floor(y * dpr);
-    if (px < 0 || py < 0 || px >= p.petCv.width || py >= p.petCv.height) continue;
-    if (p.pctx.getImageData(px, py, 1, 1).data[3] > 20) return p;
+    if (!p.head || x < p.petLeft || x >= p.petLeft + p.pw || y < 0 || y >= H) continue;
+    hctx.setTransform(1, 0, 0, 1, 0, 0); hctx.clearRect(0, 0, 1, 1);
+    drawPet(hctx, p, lastT, Math.round(p.petLeft * dpr) - X, -Y);
+    if (hctx.getImageData(0, 0, 1, 1).data[3] > 20) return p;
   }
   return null;
 }
@@ -274,11 +363,10 @@ function loadHead(character, skin) {
   return headCache.get(key);
 }
 function newPet(spec) {
-  const petCv = document.createElement('canvas');
   return {
     id: spec.id, character: spec.character, skin: spec.skin,
     scale: spec.scale, handScale: spec.handScale, position: spec.position,
-    head: null, headW: 170, petCv, pctx: petCv.getContext('2d', { willReadFrequently: true }),
+    head: null, headW: 170, sprites: null, spriteKey: '',
     pw: 0, petLeft: 0,
     dragging: false, grabDX: 0, downX: 0, moved: false, bounceT: -1,
     speed: 0, prevLeft: null, heat: 0, overTime: 0, lastFireAt: -Infinity, bubbleUntil: 0,
@@ -303,7 +391,7 @@ function syncFromSettings(st) {
     next.push(p);
     if (charChanged) {
       jobStart();
-      loads.push(loadHead(spec.character, spec.skin).then(({ img, width }) => { p.head = img; p.headW = width; jobEnd(); }));
+      loads.push(loadHead(spec.character, spec.skin).then(({ img, width }) => { p.head = img; p.headW = width; ensureSprites(p); jobEnd(); }));
     }
   }
   pets = next;
