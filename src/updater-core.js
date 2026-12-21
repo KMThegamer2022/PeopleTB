@@ -2,6 +2,7 @@
 // with plain node, where that fallback simply never triggers).
 const https = require('https');
 const fs = require('fs');
+const crypto = require('crypto');
 
 const UA = 'PeopleTB-Updater';
 
@@ -87,21 +88,51 @@ async function latestRelease(repo, artifact /* (version) => file name */, { skip
   return { version, url: `https://github.com/${repo}/releases/download/${tag}/${artifact(version)}`, source: 'redirect' };
 }
 
-async function download(url, dest, onProgress) {
+// CI publishes "<installer>.sha256" next to each installer (sha256sum format: "<hex>  <name>").
+// Fetch it and return the 64-char lowercase hex digest. Throws if it's missing or malformed, so
+// the updater fails closed rather than running an installer it can't check.
+async function fetchChecksum(installerUrl) {
+  const r = await text(installerUrl + '.sha256');
+  if (r.status !== 200) throw new Error('Update checksum not available (HTTP ' + r.status + ')');
+  return parseChecksum(r.body);
+}
+function parseChecksum(body) {
+  const m = String(body).trim().match(/^([a-f0-9]{64})\b/i);
+  if (!m) throw new Error('Update checksum file is malformed');
+  return m[1].toLowerCase();
+}
+function sha256File(file) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    fs.createReadStream(file).on('error', reject).on('data', (c) => h.update(c)).on('end', () => resolve(h.digest('hex')));
+  });
+}
+
+// Downloads to "<dest>.part" and only renames it to dest once it is complete and, when
+// expectedSha256 is given, its SHA-256 matches. A mismatch deletes the file and throws.
+async function download(url, dest, onProgress, expectedSha256) {
   const r = await request(url);
   if (r.status !== 200) { r.res.resume(); throw new Error('Download failed (HTTP ' + r.status + ')'); }
   const total = Number(r.headers['content-length']) || 0;
   let got = 0;
   const tmp = dest + '.part';
+  const hash = crypto.createHash('sha256');
   await new Promise((resolve, reject) => {
     const out = fs.createWriteStream(tmp);
-    r.res.on('data', (c) => { got += c.length; if (onProgress && total) onProgress(got / total); });
+    r.res.on('data', (c) => { got += c.length; hash.update(c); if (onProgress && total) onProgress(got / total); });
     r.res.on('error', reject); out.on('error', reject); out.on('finish', resolve);
     r.res.pipe(out);
   });
-  if (total && got !== total) throw new Error('Incomplete download');
+  if (total && got !== total) { fs.rmSync(tmp, { force: true }); throw new Error('Incomplete download'); }
+  if (expectedSha256) {
+    const actual = hash.digest('hex');
+    if (actual !== String(expectedSha256).toLowerCase()) {
+      fs.rmSync(tmp, { force: true });
+      throw new Error('Downloaded update failed its integrity check (SHA-256 mismatch), so it was not installed.');
+    }
+  }
   fs.renameSync(tmp, dest);
   return dest;
 }
 
-module.exports = { latestRelease, download, cmp, isCertError };
+module.exports = { latestRelease, download, fetchChecksum, parseChecksum, sha256File, cmp, isCertError };

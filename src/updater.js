@@ -39,12 +39,20 @@ async function check({ manual = false, onQuit, onBusy } = {}) {
     if (response !== 0) return;
     const dest = path.join(os.tmpdir(), artifact(latest.version));
     if (onBusy) onBusy(true);
-    try { await core.download(latest.url, dest); } finally { if (onBusy) onBusy(false); }
+    try {
+      // Fail closed: no published checksum, or a mismatch, means we never run the installer.
+      const expected = await core.fetchChecksum(latest.url);
+      await core.download(latest.url, dest, null, expected);
+      // Re-hash the file on disk right before running it, in case it changed after download.
+      if (await core.sha256File(dest) !== expected) throw new Error('Downloaded update failed its integrity check, so it was not installed.');
+    } finally { if (onBusy) onBusy(false); }
     // Silent per-user install; --force-run relaunches the app when it has finished.
     spawn(dest, ['/S', '--force-run'], { detached: true, stdio: 'ignore' }).unref();
     (onQuit || (() => app.quit()))();
   } catch (e) {
-    if (manual) dialog.showErrorBox('PeopleTB update', 'Could not check for updates.\n' + describeError(e));
+    // A failed integrity check is always reported, even for background checks: the user already
+    // clicked "Update now" and should know why nothing happened.
+    if (manual || /integrity|checksum/i.test(e && e.message)) dialog.showErrorBox('PeopleTB update', 'Could not check for updates.\n' + describeError(e));
   } finally { busy = false; }
 }
 
