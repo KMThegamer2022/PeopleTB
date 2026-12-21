@@ -1,5 +1,5 @@
 const { spawn } = require('child_process');
-const { app, BrowserWindow, Tray, Menu, screen, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Tray, Menu, screen, ipcMain, nativeImage, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const updater = require('./updater');
@@ -24,8 +24,9 @@ function genId() { return Date.now().toString(36) + Math.random().toString(36).s
 // Overheat easter egg: configured in overheat.config.json (edit before building). Shake a character fast
 // enough and, after a warning, a fake BSOD fills the screen for a few seconds then disappears on its own.
 // Hidden extra: pressing Space 3 times during the fake BSOD arms a REAL shutdown of this PC once its
-// (fake) progress reaches 100% - confirmed by flashing the Scroll Lock light 3 times when armed. Requires
-// a deliberate 3 presses, so it can't happen by accident; everything else about the BSOD stays fake.
+// (fake) progress reaches 100% - confirmed by flashing the Scroll Lock light 3 times when armed. Because
+// people often mash keys to get out of a BSOD, nothing shuts down until the user also clicks "Shut down"
+// on a real confirmation dialog (Cancel is the default); everything else about the BSOD stays fake.
 let overheat = { enabled: true, hotSpeed: 1100, secondsToWarn: 5, secondsAfterWarnToBsod: 4, cooldownSeconds: 30,
   message: "Please stop! I'm getting too hot!!", afterMessage: 'Just Kidding, lol!' };
 try { overheat = { ...overheat, ...JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'overheat.config.json'), 'utf8')) }; } catch {}
@@ -293,14 +294,27 @@ else {
       lastBsod = Date.now();
       showBsod();
     });
-    ipcMain.on('bsod-done', () => {
+    const closeBsod = () => {
       clearInterval(bsodRaise); bsodRaise = null;
       if (bsodWin && !bsodWin.isDestroyed()) bsodWin.close();
       bsodWin = null;
-      setTimeout(() => { if (pet && !pet.isDestroyed()) pet.webContents.send('say', overheat.afterMessage); }, 350);
-    });
+    };
+    const sayAfterMessage = () => setTimeout(() => { if (pet && !pet.isDestroyed()) pet.webContents.send('say', overheat.afterMessage); }, 350);
+    ipcMain.on('bsod-done', () => { closeBsod(); sayAfterMessage(); });
     ipcMain.on('bsod-arm-shutdown', () => { shutdownArmed = true; flashScrollLock(); });
-    ipcMain.on('bsod-shutdown', () => { if (shutdownArmed) doRealShutdown(); });
+    ipcMain.on('bsod-shutdown', async () => {
+      const armed = shutdownArmed;
+      shutdownArmed = false;
+      // Take the fake BSOD down first so the real dialog isn't hidden behind it.
+      closeBsod();
+      if (!armed) { sayAfterMessage(); return; }
+      const { response } = await dialog.showMessageBox({
+        type: 'warning', title: 'PeopleTB', buttons: ['Cancel', 'Shut down'], defaultId: 0, cancelId: 0, noLink: true,
+        message: 'Really shut down this PC?',
+        detail: 'You pressed Space 3 times during the fake blue screen. This will REALLY shut Windows down in 5 seconds, and any unsaved work will be lost.'
+      });
+      if (response === 1) doRealShutdown(); else sayAfterMessage();
+    });
     ipcMain.on('set-settings', (_e, patch) => {
       const prev = settings.startup, prevVis = settings.visible, prevAutoHide = settings.autoHide;
       settings = { ...settings, ...patch };

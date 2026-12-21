@@ -33,7 +33,8 @@
     const el = document.getElementById('pct');
     const start = performance.now();
 
-    // Hidden: pressing Space 3 times arms a real shutdown once this (fake) bar hits 100%.
+    // Hidden: pressing Space 3 times arms a real shutdown prompt once this (fake) bar hits 100%. The main
+    // process asks for confirmation (Cancel by default) before anything actually shuts down.
     let spacePresses = 0, armed = false;
     window.addEventListener('keydown', (e) => {
       if (e.code !== 'Space' || armed) return;
