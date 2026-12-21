@@ -53,7 +53,7 @@ function showBsod() {
   bsodWin = new BrowserWindow({
     ...d.bounds, frame: false, resizable: false, movable: false, skipTaskbar: true,
     alwaysOnTop: true, backgroundColor: '#0078d7', show: false,
-    webPreferences: { preload: path.join(__dirname, 'bsod-preload.js'), contextIsolation: true }
+    webPreferences: { preload: path.join(__dirname, 'bsod-preload.js'), contextIsolation: true, spellcheck: false }
   });
   bsodWin.setAlwaysOnTop(true, 'screen-saver');
   bsodWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
@@ -111,8 +111,16 @@ function load() {
   }
   delete settings.character; delete settings.skin; delete settings.scale; delete settings.handScale; delete settings.position;
 }
-function save() {
+// Writes are batched: dragging a slider in Settings sends a change on every tick, and writing the
+// file synchronously each time blocked the main process (and so every window) on disk I/O.
+let saveTimer = null;
+function saveNow() {
+  clearTimeout(saveTimer); saveTimer = null;
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
+}
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 400);
 }
 
 function applyStartup() {
@@ -131,16 +139,21 @@ function place() {
   const taskbarTop = d.workArea.y + d.workArea.height;
   let tb = d.bounds.y + d.bounds.height - taskbarTop; // taskbar thickness
   if (tb < 10) tb = 48;                                 // auto-hide: reserve room for the hands
-  pet.setBounds({ x: d.bounds.x, y: taskbarTop - above, width: w, height: above + tb });
-  pet.webContents.send('scale', maxScale);
+  const b = { x: d.bounds.x, y: taskbarTop - above, width: w, height: above + tb };
+  // This runs every few seconds as a safety net; only touch the window when something changed, so the
+  // renderer isn't made to re-layout and resize its canvases for nothing.
+  const cur = pet.getBounds();
+  if (cur.x !== b.x || cur.y !== b.y || cur.width !== b.width || cur.height !== b.height) pet.setBounds(b);
+  if (maxScale !== lastSentScale) { lastSentScale = maxScale; pet.webContents.send('scale', maxScale); }
 }
+let lastSentScale = null;
 
 function createPet() {
   pet = new BrowserWindow({
     width: BASE_W, height: ABOVE + 48,
     frame: false, transparent: true, resizable: false, movable: false,
     focusable: false, skipTaskbar: true, hasShadow: false, show: false,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, spellcheck: false }
   });
   pet.setAlwaysOnTop(true, 'screen-saver');
   pet.setIgnoreMouseEvents(true, { forward: true });
@@ -210,7 +223,7 @@ function openSettings() {
     width: 380, height: 520, resizable: false, maximizable: false, minimizable: false,
     title: `${app.getName()} Settings`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, spellcheck: false }
   });
   settingsWin.setMenu(null);
   settingsWin.loadFile(path.join(__dirname, 'settings.html'));
@@ -223,7 +236,7 @@ function showOnboarding() {
     width: 420, height: 300, resizable: false, maximizable: false, minimizable: false, closable: false,
     title: `Welcome to ${app.getName()}`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, spellcheck: false }
   });
   onboardWin.setMenu(null);
   onboardWin.loadFile(path.join(__dirname, 'onboarding.html'));
@@ -263,11 +276,18 @@ function menuTemplate() {
     { label: 'Quit', click: quit }
   ];
 }
-function buildTray() {
+// Only rebuild the native tray menu when something it shows has changed (not on every size/position
+// tweak), since a slider drag would otherwise rebuild it dozens of times a second.
+let trayKey = '';
+function buildTray(force) {
+  const key = JSON.stringify([settings.visible, settings.startup, settings.autoHide,
+    settings.pets.map((p) => [p.id, p.character, p.skin])]);
+  if (!force && key === trayKey) return;
+  trayKey = key;
   tray.setContextMenu(Menu.buildFromTemplate(menuTemplate()));
 }
 function busy(b) { if (pet && !pet.isDestroyed()) pet.webContents.send('busy', b); }
-function quit() { quitting = true; try { psProc && psProc.kill(); } catch {} app.quit(); }
+function quit() { quitting = true; if (saveTimer) saveNow(); try { psProc && psProc.kill(); } catch {} app.quit(); }
 function broadcast() {
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send('settings', settings);
   if (pet && !pet.isDestroyed()) pet.webContents.send('settings', settings);
@@ -357,5 +377,6 @@ else {
     }, 1500);
     setInterval(() => { if (canRaise()) place(); }, 3000);
   });
+  app.on('before-quit', () => { if (saveTimer) saveNow(); });
   app.on('window-all-closed', (e) => { if (!quitting) e.preventDefault(); });
 }
