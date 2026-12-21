@@ -5,6 +5,8 @@ Tiny desktop pals (Jack, James, Oscar…) that cling onto the top of your Window
 - Tray icon / right-click Jack → **Settings**, **Show/Hide**, **Start with Windows**, **Quit**
 - Settings: size, position along the taskbar, start at startup
 - Click Jack to make him hop
+- **Send feedback**: tray / right-click menu → **Send feedback → Report a bug… / Suggest an idea…**, or the buttons at the bottom of
+  Settings. Opens a GitHub issue on this repo, prefilled with the app version, OS and characters, so reports arrive with the details needed.
 
 ## Install
 Grab `PeopleTB-Setup-x.y.z.exe` from the [Releases](../../releases) page (or the latest Actions run artifact).

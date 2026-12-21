@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('jack', {
   overheatFire: () => ipcRenderer.send('overheat-fire'),
   onBusy: (cb) => ipcRenderer.on('busy', (_e, v) => cb(v)),
   quit: () => ipcRenderer.send('quit'),
+  feedback: (kind) => ipcRenderer.send('feedback', kind),
   ignoreMouse: (v) => ipcRenderer.send('pet-ignore', v),
   petMenu: () => ipcRenderer.send('pet-menu'),
   onboardingDone: () => ipcRenderer.send('onboarding-done')
