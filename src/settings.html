@@ -74,11 +74,18 @@ function renderTabs(){
   tabs.appendChild(add);
 }
 
+// The panel is only rebuilt when the selected character changes. Every slider move round-trips through
+// the main process and comes back as a 'settings' broadcast; rebuilding the panel's HTML on each of those
+// replaced the <input type=range> under the mouse, so a drag stopped after one step. Now incoming settings
+// just update the existing controls' values, and the control the user is moving is left alone.
+let panelFor=null;
 function renderPanel(){
   const panel=$('panel');
   const p=settings.pets[curIdx];
-  if(!p){panel.innerHTML='<div class="empty">No characters yet — click + Add above.</div>';return}
-  panel.innerHTML=`
+  if(!p){panelFor=null;panel.innerHTML='<div class="empty">No characters yet — click + Add above.</div>';return}
+  if(panelFor!==p.id||!$('char')){
+    panelFor=p.id;
+    panel.innerHTML=`
     <div class="row"><div class="section-title">Character</div>
       <select id="char"></select></div>
     <div class="row"><div class="lab"><span>Size</span><span class="val" id="sv"></span></div>
@@ -88,48 +95,73 @@ function renderPanel(){
     <div class="row"><div class="lab"><span>Position along taskbar</span><span class="val" id="pv"></span></div>
       <input id="pos" type="range" min="0" max="100" step="1"></div>
   `;
-  if(cs){
+    $('char').onchange=e=>{const [c,k]=e.target.value.split('/');patchPet({character:c,skin:k});renderTabs()};
+    $('scale').oninput=e=>{$('sv').textContent=e.target.value+'%';patchPet({scale:e.target.value/100})};
+    $('hand').oninput=e=>{$('hv').textContent=e.target.value+'%';patchPet({handScale:e.target.value/100})};
+    $('pos').oninput=e=>{$('pv').textContent=e.target.value+'%';patchPet({position:e.target.value/100})};
+  }
+  fillCharacters(p);
+  setRange('scale','sv',p.scale??1);
+  setRange('hand','hv',p.handScale??1);
+  setRange('pos','pv',p.position??0.5);
+}
+function fillCharacters(p){
+  const sel=$('char');
+  if(cs&&!sel.options.length){
     cs.characters.forEach(c=>c.skins.forEach(k=>{
       const o=document.createElement('option');o.value=c.id+'/'+k.id;
       o.textContent=c.skins.length>1?c.name+' – '+k.name:c.name;
-      $('char').appendChild(o);
+      sel.appendChild(o);
     }));
   }
-  $('char').value=p.character+'/'+p.skin;
-  $('scale').value=Math.round(p.scale*100);$('sv').textContent=Math.round(p.scale*100)+'%';
-  $('hand').value=Math.round((p.handScale??1)*100);$('hv').textContent=Math.round((p.handScale??1)*100)+'%';
-  $('pos').value=Math.round(p.position*100);$('pv').textContent=Math.round(p.position*100)+'%';
-
-  $('char').onchange=e=>{const [c,k]=e.target.value.split('/');patchPet({character:c,skin:k});render()};
-  $('scale').oninput=e=>{$('sv').textContent=e.target.value+'%';patchPet({scale:e.target.value/100})};
-  $('hand').oninput=e=>{$('hv').textContent=e.target.value+'%';patchPet({handScale:e.target.value/100})};
-  $('pos').oninput=e=>{$('pv').textContent=e.target.value+'%';patchPet({position:e.target.value/100})};
+  if(document.activeElement!==sel)sel.value=p.character+'/'+p.skin;
+}
+// don't fight the user: skip the slider that is being dragged / keyed, plus its label
+function setRange(id,labelId,frac){
+  const el=$(id);if(document.activeElement===el&&pending)return;
+  const v=Math.round(frac*100);el.value=v;$(labelId).textContent=v+'%';
 }
 
 function render(){renderTabs();renderPanel()}
 
+// Coalesce slider updates to one IPC message per frame: each one makes the main process save the
+// settings file and move the character window, so sending every input event made dragging laggy.
+let pending=null,flushTimer=0;
 function patchPet(fields){
-  const next=settings.pets.map((p,i)=>i===curIdx?{...p,...fields}:p);
-  settings.pets=next;jack.setSettings({pets:next});
+  settings.pets=settings.pets.map((p,i)=>i===curIdx?{...p,...fields}:p);
+  pending=settings.pets;
+  if(!flushTimer)flushTimer=requestAnimationFrame(flush);
+}
+function flush(){
+  flushTimer=0;if(!pending)return;
+  const pets=pending;
+  jack.setSettings({pets});
+  // keep "pending" set briefly so the echo of an older value can't snap the slider back mid-drag
+  setTimeout(()=>{if(pending===pets)pending=null},250);
 }
 function addPet(){
   const cur=settings.pets[curIdx]||{character:(cs&&cs.default)||'jack',skin:'default'};
   const id=Date.now().toString(36)+Math.random().toString(36).slice(2,7);
   const next=[...settings.pets,{id,character:cur.character,skin:cur.skin,scale:1.5,handScale:1,position:0.5}];
-  settings.pets=next;curIdx=next.length-1;jack.setSettings({pets:next});
+  settings.pets=next;curIdx=next.length-1;pending=null;jack.setSettings({pets:next});render();
 }
 function removePet(id){
+  const idx=settings.pets.findIndex(p=>p.id===id);
   const next=settings.pets.filter(p=>p.id!==id);
-  settings.pets=next;curIdx=Math.max(0,curIdx-1);jack.setSettings({pets:next});
+  if(idx!==-1&&idx<=curIdx)curIdx=Math.max(0,curIdx-1);
+  settings.pets=next;pending=null;jack.setSettings({pets:next});render();
 }
 
 function show(s){
+  // while a slider change is still in flight, keep our local copy of the characters so an older echo
+  // from the main process doesn't jump the slider backwards
+  if(pending)s={...s,pets:pending};
   settings=s;
   $('startup').checked=s.startup;$('auto').checked=s.autoHide;$('vis').checked=s.visible;
   if(curIdx>=settings.pets.length)curIdx=Math.max(0,settings.pets.length-1);
   render();
 }
-jack.getCharacters().then(c=>{cs=c;render()});
+jack.getCharacters().then(c=>{cs=c;if(settings)render()});
 jack.getSettings().then(show);jack.onSettings(show);
 
 $('startup').onchange=e=>jack.setSettings({startup:e.target.checked});

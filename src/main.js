@@ -207,7 +207,7 @@ function setVisible(v) {
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
   settingsWin = new BrowserWindow({
-    width: 380, height: 520, resizable: false, maximizable: false, minimizable: false,
+    width: 380, height: 640, resizable: false, maximizable: false, minimizable: false,
     title: `${app.getName()} Settings`, autoHideMenuBar: true, backgroundColor: '#12151c',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true }
