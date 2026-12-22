@@ -1,8 +1,9 @@
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { app, BrowserWindow, Tray, Menu, screen, ipcMain, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const updater = require('./updater');
+const taskbar = require('./taskbar-core');
 
 // On an older/weaker GPU (common on Windows 7 boxes), Chromium's GPU process can crash and retry in a
 // loop before falling back to software rendering, which can leave a transparent window blank for minutes
@@ -12,7 +13,7 @@ app.disableHardwareAcceleration();
 
 // Pet geometry in "base" pixels at 100% size (must match renderer.js)
 const BASE_W = 330;
-const ABOVE = 190; // height of the part of the pet above the taskbar (base px)
+const ABOVE = 190; // height of the part of the pet above the taskbar (base px, also in taskbar-core.js)
 
 const defaults = { pets: [{ id: 'p1', character: 'jack', skin: 'default', scale: 1.5, handScale: 1, position: 0.5 }], startup: false, visible: true, autoHide: true, onboarded: false };
 let fullscreen = false, psProc = null, hideTimer = null;
@@ -128,25 +129,39 @@ function applyStartup() {
   app.setLoginItemSettings({ openAtLogin: !!settings.startup, path: process.execPath });
 }
 
+// An auto-hiding taskbar doesn't take any space off the work area, so its edge can't be seen from there.
+// Keep the edge it was last seen on, and ask the registry (at most every 30 s, only while auto-hiding).
+let hiddenEdge = null, lastEdgeCheck = -Infinity;
+function checkHiddenEdge() {
+  if (process.platform !== 'win32' || Date.now() - lastEdgeCheck < 30000) return;
+  lastEdgeCheck = Date.now();
+  const query = (key, next) => execFile('reg.exe',
+    ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\${key}`, '/v', 'Settings'],
+    { windowsHide: true }, (err, out) => {
+      const edge = err ? null : taskbar.parseStuckRects(out);
+      if (!edge) { if (next) next(); return; }
+      if (edge !== hiddenEdge) { hiddenEdge = edge; place(); }
+    });
+  query('StuckRects3', () => query('StuckRects2'));      // Windows 8+, then Windows 7
+}
+
 function place() {
   if (!pet || pet.isDestroyed()) return;
   const d = screen.getPrimaryDisplay();
-  const w = d.bounds.width; // full-width, click-through overlay so smoke can trail along the taskbar
-  // the window must be tall enough for the biggest character on screen
+  const found = taskbar.detectEdge(d);
+  if (found) hiddenEdge = found.edge; else checkHiddenEdge();
+  // the window runs the full length of the taskbar (so smoke can trail along it, click-through) and
+  // must stick out far enough for the biggest character on screen
   const maxScale = settings.pets.length ? Math.max(...settings.pets.map((p) => p.scale || 1)) : 1;
-  const above = Math.round(ABOVE * maxScale);
-  // top of the taskbar == bottom of the work area (taskbar docked at bottom)
-  const taskbarTop = d.workArea.y + d.workArea.height;
-  let tb = d.bounds.y + d.bounds.height - taskbarTop; // taskbar thickness
-  if (tb < 10) tb = 48;                                 // auto-hide: reserve room for the hands
-  const b = { x: d.bounds.x, y: taskbarTop - above, width: w, height: above + tb };
+  const { bounds: b, layout } = taskbar.layoutFor(d, maxScale, hiddenEdge);
   // This runs every few seconds as a safety net; only touch the window when something changed, so the
   // renderer isn't made to re-layout and resize its canvases for nothing.
   const cur = pet.getBounds();
   if (cur.x !== b.x || cur.y !== b.y || cur.width !== b.width || cur.height !== b.height) pet.setBounds(b);
-  if (maxScale !== lastSentScale) { lastSentScale = maxScale; pet.webContents.send('scale', maxScale); }
+  const key = JSON.stringify(layout);
+  if (key !== lastSentLayout) { lastSentLayout = key; pet.webContents.send('layout', layout); }
 }
-let lastSentScale = null;
+let lastSentLayout = null;
 
 function createPet() {
   pet = new BrowserWindow({
@@ -160,6 +175,7 @@ function createPet() {
   // 'dom-ready' (not 'did-finish-load') so the window appears as soon as the page itself is parsed,
   // without waiting on the character art to finish loading - the in-page spinner covers that gap.
   pet.webContents.once('dom-ready', () => {
+    lastSentLayout = null;            // anything sent before the page was listening got lost
     place();
     if (settings.visible) pet.showInactive();
   });

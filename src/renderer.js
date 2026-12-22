@@ -1,4 +1,7 @@
-// The pet window is a full-width, click-through overlay along the taskbar.
+// The pet window is a click-through overlay running the full length of the taskbar, on whichever screen
+// edge that is. Everything except speech bubbles is laid out as if the taskbar were at the bottom:
+// "u" runs along the taskbar (0..L) and "v" runs towards the screen edge (0..D). setView() then turns the
+// whole scene to the real edge, so pets lie sideways on a left/right taskbar and hang upside down from the top.
 // Each character ("pet") is drawn (in "base" units) onto its own offscreen layer, then composited
 // at its own position - several can be on screen at once, each dragged/shaken independently.
 const BASE_W = 330, ABOVE = 190;
@@ -15,7 +18,8 @@ const clamp01 = (x) => Math.max(0, Math.min(1, x));
 let handL, handR, ready = false, ignoring = true;
 let hidden = 0, hiddenTarget = 0, lastT = 0; // hidden: 0 = clinging, 1 = tucked away (fullscreen), shared by all pets
 let loadingJobs = 1, loadingSince = performance.now(), busy = false; // spinner while starting / switching character / updating
-let dpr = 1, W = 0, H = 0, maxScale = 1;
+let dpr = 1, W = 0, H = 0;                              // window size
+let layout = { edge: 'bottom', above: ABOVE, thickness: 48 }, L = 0, D = 0;
 let pets = [], draggingPet = null, chars = null;
 window.jack.onFullscreen((fs) => { hiddenTarget = fs ? 1 : 0; });
 window.jack.onBusy((b) => { if (b && !busy) loadingSince = performance.now(); busy = b; });
@@ -36,15 +40,34 @@ function resize() {
   const cw = Math.round(W * dpr), ch = Math.round(H * dpr);
   if (cv.width !== cw) cv.width = cw;
   if (cv.height !== ch) cv.height = ch;
-  maxScale = pets.length ? Math.max(...pets.map((p) => p.scale)) : 1;
+  L = isSide() ? H : W; D = layout.above + layout.thickness;
   for (const p of pets) {
     p.pw = Math.round(BASE_W * p.scale);
     ensureSprites(p);
   }
 }
 window.addEventListener('resize', resize);
-let lastScaleMsg = null;
-window.jack.onScale((s) => { if (s !== lastScaleMsg) { lastScaleMsg = s; setTimeout(resize, 50); } });
+window.jack.onLayout((l) => { layout = l; resize(); });
+
+const isSide = () => layout.edge === 'left' || layout.edge === 'right';
+// Scene -> window, in device pixels. These are turns, never mirror images, so characters look like themselves.
+function setView(c) {
+  const w = cv.width, h = cv.height;
+  if (layout.edge === 'top') c.setTransform(-1, 0, 0, -1, w, h);
+  else if (layout.edge === 'left') c.setTransform(0, 1, -1, 0, w, 0);
+  else if (layout.edge === 'right') c.setTransform(0, -1, 1, 0, 0, h);
+  else c.setTransform(1, 0, 0, 1, 0, 0);
+}
+// Window -> scene, in CSS pixels (for the mouse).
+function toScene(x, y) {
+  if (layout.edge === 'top') return { u: W - x, v: H - y };
+  if (layout.edge === 'left') return { u: y, v: W - x };
+  if (layout.edge === 'right') return { u: H - y, v: x };
+  return { u: x, v: y };
+}
+// Position 0 is always the left end (or the top end, on a left/right taskbar); on the top and right
+// edges the turned scene runs the other way.
+const alongPos = (pos) => (layout.edge === 'top' || layout.edge === 'right' ? 1 - pos : pos);
 
 // ---------- overheat easter egg ----------
 let cfg = { enabled: true, hotSpeed: 1100, secondsToWarn: 5, secondsAfterWarnToBsod: 4, cooldownSeconds: 30, message: "Please stop! I'm getting too hot!!" };
@@ -52,7 +75,7 @@ window.jack.getOverheat().then((c) => { cfg = { ...cfg, ...c }; });
 const particles = [];
 
 function updateHeat(p, dt, now) {
-  const left = (W - p.pw) * p.position;
+  const left = (L - p.pw) * alongPos(p.position);
   if (p.prevLeft !== null && dt > 0) {
     const inst = p.dragging ? Math.abs(left - p.prevLeft) / dt : 0;
     p.speed += (inst - p.speed) * Math.min(1, dt * 12);
@@ -80,10 +103,14 @@ function updateHeat(p, dt, now) {
     let count = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0);
     while (count-- > 0 && particles.length < 500) {
       const side = Math.random() < 0.5 ? -1 : 1;
+      // Smoke rises. On a left/right taskbar "up" is along the taskbar; at the top it would leave the
+      // screen straight away, so there it drifts down out of the hands instead.
+      const drift = (Math.random() - 0.5) * 18, rise = 18 + Math.random() * 30;
+      const up = layout.edge === 'left' ? -1 : 1;
       particles.push({
         x: p.petLeft + p.pw / 2 + side * 121 * p.scale + (Math.random() - 0.5) * 20 * p.scale,
-        y: H - (14 + Math.random() * 18) * p.scale,
-        vx: (Math.random() - 0.5) * 18, vy: -(18 + Math.random() * 30),
+        y: D - (14 + Math.random() * 18) * p.scale,
+        vx: isSide() ? up * rise : drift, vy: isSide() ? drift - 12 : -rise,
         r: (3 + Math.random() * 3) * p.scale, grow: (9 + Math.random() * 8) * p.scale,
         age: 0, life: 2.4 + Math.random() * 1.2
       });
@@ -124,16 +151,35 @@ function drawBubble(p, now) {
   const shake = shaky ? Math.sin(now / 35) * 1.5 : 0;
   ctx.save();
   ctx.font = 'bold 15px "Segoe UI", sans-serif';
-  const tw = ctx.measureText(text).width, bw = tw + 26, bh = 34;
-  let bx = p.petLeft + p.pw / 2 - bw / 2 + shake;
+  let tw = ctx.measureText(text).width;
+  if (isSide() && tw > W - 34) {                     // the window is narrow here: shrink long messages to fit
+    ctx.font = `bold ${15 * (W - 34) / tw}px "Segoe UI", sans-serif`; tw = W - 34;
+  }
+  const bw = tw + 26, bh = 34;
+  // Bubbles stay upright, so they're placed in window coordinates. The tail (at tx, ty) points down at a
+  // pet below the bubble, or up at one above it.
+  const mid = p.petLeft + p.pw / 2;
+  let tx, by, tailUp;
+  if (isSide()) {                                    // next to the head: above it, or below if there's no room
+    const headY = layout.edge === 'left' ? mid : H - mid, gap = p.headW / 2 * p.scale + 14;
+    const out = Math.min(layout.above - 20, 95 * p.scale);   // how far the middle of the head is from the taskbar
+    tx = layout.edge === 'left' ? W - layout.above + out : layout.above - out;
+    tailUp = headY - gap - bh < 4;
+    by = tailUp ? headY + gap : headY - gap - bh;
+  } else {
+    tailUp = layout.edge === 'top';
+    tx = tailUp ? W - mid : mid;
+    by = tailUp ? H - 4 - bh : 4;
+  }
+  tx += shake;
+  let bx = tx - bw / 2;
   bx = Math.max(4, Math.min(W - bw - 4, bx));
-  const by = 4;
   ctx.fillStyle = '#fff'; ctx.strokeStyle = stroke; ctx.lineWidth = 2.5;
   ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 12); ctx.fill(); ctx.stroke();
-  const tx = p.petLeft + p.pw / 2 + shake;
-  ctx.beginPath(); ctx.moveTo(tx - 8, by + bh); ctx.lineTo(tx, by + bh + 10); ctx.lineTo(tx + 8, by + bh); ctx.closePath();
+  const base = tailUp ? by : by + bh, tip = tailUp ? by - 10 : by + bh + 10;
+  ctx.beginPath(); ctx.moveTo(tx - 8, base); ctx.lineTo(tx, tip); ctx.lineTo(tx + 8, base); ctx.closePath();
   ctx.fillStyle = '#fff'; ctx.fill(); ctx.stroke();
-  ctx.fillStyle = '#fff'; ctx.fillRect(tx - 7, by + bh - 2, 14, 3);
+  ctx.fillStyle = '#fff'; ctx.fillRect(tx - 7, tailUp ? base - 1 : base - 2, 14, 3);
   ctx.fillStyle = tcolor; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   ctx.fillText(text, bx + bw / 2, by + bh / 2 + 1);
   ctx.restore();
@@ -143,8 +189,8 @@ function drawBubble(p, now) {
 function drawSpinner(now) {
   if (!(loadingJobs > 0 || busy) || now - loadingSince < 120) return;
   const p = pets[0];
-  const cx = p ? p.petLeft + p.pw / 2 : W / 2, cy = Math.max(40, H - 70 * (p ? p.scale : 1));
-  ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cx = p ? p.petLeft + p.pw / 2 : L / 2, cy = Math.max(40, D - 70 * (p ? p.scale : 1));
+  ctx.save(); setView(ctx); ctx.scale(dpr, dpr);
   ctx.fillStyle = 'rgba(15,18,28,0.72)';
   ctx.beginPath(); ctx.arc(cx, cy, 28, 0, Math.PI * 2); ctx.fill();
   const n = 12, rot = (now / 90) % n;
@@ -229,7 +275,8 @@ function drawHand(c, p, img, which, cx, dropPx, groundY) {
   c.drawImage(src, cx - w / 2, y, w, h);
 }
 
-// Draws one pet straight onto context `c`, with the pet's top-left corner at device pixel (ox, oy).
+// Draws one pet straight onto context `c`, with the pet's top-left corner at device pixel (ox, oy)
+// of the context's current transform.
 // (Pets used to be drawn into their own full-height offscreen canvases and then copied onto the
 // window's canvas every frame; that copy was ~90% of the frame time, so they're drawn directly now.)
 function drawPet(c, p, t, ox, oy) {
@@ -237,11 +284,11 @@ function drawPet(c, p, t, ox, oy) {
   const headDrop = ease(clamp01((hidden - 0.3) / 0.7));   // then the character slides down behind the taskbar
   const k = p.scale * dpr;
   c.save();
-  c.setTransform(k, 0, 0, k, ox, oy);
-  c.beginPath(); c.rect(0, 0, BASE_W, H / p.scale + 1); c.clip();   // keep each pet inside its own slot
+  c.transform(k, 0, 0, k, ox, oy);
+  c.beginPath(); c.rect(0, 0, BASE_W, D / p.scale + 1); c.clip();   // keep each pet inside its own slot
   // the window is sized for the biggest pet on screen; a smaller pet's own "above the taskbar"
   // area is scaled up to match so its taskbar edge still lands on the real taskbar's top edge.
-  const groundY = ABOVE * maxScale / p.scale;
+  const groundY = layout.above / p.scale;
   const headH = p.headW * p.head.height / p.head.width;
   const cx = BASE_W / 2;
   const hot = clamp01(p.heat);
@@ -274,8 +321,9 @@ function draw(t) {
   for (const p of pets) updateHeat(p, dt, t);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, cv.width, cv.height);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  setView(ctx); ctx.scale(dpr, dpr);
   drawSmoke();
+  setView(ctx);
   for (const p of pets) { if (p.head) drawPet(ctx, p, t, p.petLeft * dpr, 0); }   // head art loads async; skip until it's ready
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   for (const p of pets) drawBubble(p, t);
@@ -308,12 +356,13 @@ function loop(t) {
 const hitCv = document.createElement('canvas'); hitCv.width = hitCv.height = 1;
 const hctx = hitCv.getContext('2d', { willReadFrequently: true });
 function petAt(x, y) {
-  const X = Math.floor(x * dpr), Y = Math.floor(y * dpr);
+  const { u, v } = toScene(x, y);
+  const U = Math.floor(u * dpr), V = Math.floor(v * dpr);
   for (let i = pets.length - 1; i >= 0; i--) {                 // topmost (last drawn) first
     const p = pets[i];
-    if (!p.head || x < p.petLeft || x >= p.petLeft + p.pw || y < 0 || y >= H) continue;
+    if (!p.head || u < p.petLeft || u >= p.petLeft + p.pw || v < 0 || v >= D) continue;
     hctx.setTransform(1, 0, 0, 1, 0, 0); hctx.clearRect(0, 0, 1, 1);
-    drawPet(hctx, p, lastT, Math.round(p.petLeft * dpr) - X, -Y);
+    drawPet(hctx, p, lastT, Math.round(p.petLeft * dpr) - U, -V);
     if (hctx.getImageData(0, 0, 1, 1).data[3] > 20) return p;
   }
   return null;
@@ -329,15 +378,16 @@ cv.addEventListener('pointerdown', (e) => {
   if (e.button === 2) { window.jack.petMenu(); return; }
   if (e.button !== 0 || !ready) return;
   const p = petAt(e.clientX, e.clientY); if (!p) return;
-  draggingPet = p; p.dragging = true; p.moved = false; p.downX = e.clientX; p.grabDX = e.clientX - p.petLeft;
+  draggingPet = p; p.dragging = true; p.moved = false; p.downU = toScene(e.clientX, e.clientY).u; p.grabDU = p.downU - p.petLeft;
   cv.setPointerCapture(e.pointerId);
   document.body.style.cursor = 'grabbing';
 });
 cv.addEventListener('pointermove', (e) => {
   const p = draggingPet; if (!p) return;
-  if (Math.abs(e.clientX - p.downX) > 4) p.moved = true;
-  const range = Math.max(1, W - p.pw);
-  p.position = clamp01((e.clientX - p.grabDX) / range);
+  const { u } = toScene(e.clientX, e.clientY);
+  if (Math.abs(u - p.downU) > 4) p.moved = true;
+  const range = Math.max(1, L - p.pw);
+  p.position = alongPos(clamp01((u - p.grabDU) / range));
 });
 function syncPets() {
   window.jack.setSettings({ pets: pets.map((p) => ({ id: p.id, character: p.character, skin: p.skin, scale: p.scale, handScale: p.handScale, position: p.position })) });
@@ -368,7 +418,7 @@ function newPet(spec) {
     scale: spec.scale, handScale: spec.handScale, position: spec.position,
     head: null, headW: 170, sprites: null, spriteKey: '',
     pw: 0, petLeft: 0,
-    dragging: false, grabDX: 0, downX: 0, moved: false, bounceT: -1,
+    dragging: false, grabDU: 0, downU: 0, moved: false, bounceT: -1,
     speed: 0, prevLeft: null, heat: 0, overTime: 0, lastFireAt: -Infinity, bubbleUntil: 0,
     announceText: '', announceUntil: 0, suppressHeatBubbleUntil: 0
   };
