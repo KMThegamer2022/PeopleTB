@@ -1,6 +1,9 @@
 # PeopleTB
 
-Tiny desktop pals (Jack, James, Oscar…) that cling onto the top of your Windows taskbar.
+Tiny desktop pals (Jack, James, Oscar…) that cling onto your Windows taskbar.
+
+They follow the taskbar to whichever edge of the screen it's on: standing on a bottom taskbar, sideways on a left or right one,
+and hanging upside down from a top one.
 
 - Tray icon / right-click Jack → **Settings**, **Show/Hide**, **Start with Windows**, **Quit**
 - Settings: size, position along the taskbar, start at startup

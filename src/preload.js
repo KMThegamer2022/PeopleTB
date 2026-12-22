@@ -4,7 +4,7 @@ contextBridge.exposeInMainWorld('jack', {
   getCharacters: () => ipcRenderer.invoke('get-characters'),
   setSettings: (p) => ipcRenderer.send('set-settings', p),
   onSettings: (cb) => ipcRenderer.on('settings', (_e, s) => cb(s)),
-  onScale: (cb) => ipcRenderer.on('scale', (_e, s) => cb(s)),
+  onLayout: (cb) => ipcRenderer.on('layout', (_e, l) => cb(l)),
   onSay: (cb) => ipcRenderer.on('say', (_e, text) => cb(text)),
   onFullscreen: (cb) => ipcRenderer.on('fullscreen', (_e, v) => cb(v)),
   getOverheat: () => ipcRenderer.invoke('get-overheat'),
